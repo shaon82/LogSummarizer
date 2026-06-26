@@ -1,0 +1,8 @@
+# IntelliJ IDEA
+.idea/
+
+# Maven build output
+target/
+
+# HTTP client requests (IntelliJ)
+APIs.http
