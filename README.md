@@ -1,109 +1,70 @@
 # LogSummarizer
 
-AI-powered microservice that analyzes a batch of application logs and returns a structured,
-human-readable summary of anomalies, recurring errors, and recommended next steps.
+Spring Boot microservice that takes a batch of application logs and uses Gemini to
+generate a human-readable summary of anomalies, recurring errors, and a recommendation.
 
-## Tech Stack
+## Stack
 
-- Java 21, Spring Boot 4.1 (Spring Framework 7, Jackson 3)
-- Spring WebFlux / WebClient (reactive, non-blocking call to the AI provider)
-- Google Gemini API (`gemini-2.5-flash`) as the LLM backend
-
-### Why Spring WebFlux (and not Spring MVC + RestTemplate)
-
-This service's main job, per request, is to make a network call to an external AI provider
-and wait for it to respond. That wait is mostly idle time — the thread isn't doing CPU work,
-it's just blocked waiting on I/O. Two ways to handle that:
-
-- **Spring MVC (servlet, blocking)**: each incoming request occupies one thread from the
-  servlet thread pool for the *entire* duration of the Gemini call. Under load, with a slow
-  upstream AI call (often 1-5+ seconds), threads pile up waiting and the pool exhausts quickly.
-- **Spring WebFlux (reactive, non-blocking)**: the request is handled by a small, fixed number
-  of event-loop threads. While waiting for Gemini's response, the thread is released back to
-  handle other requests instead of blocking. This scales much better when the bottleneck is
-  an external API call rather than local computation.
-
-Since this service is fundamentally "receive logs → call a slow external API → return its
-result" — i.e. I/O-bound, not CPU-bound — WebFlux/WebClient is the natural fit. It's also why
-`AiLogAnalyzerService.analyzeLogs` returns `Mono<LogSummaryResponse>` instead of a plain
-`LogSummaryResponse`: the reactive type is threaded through the whole call chain
-(Controller → Service → WebClient) so the non-blocking behavior isn't lost partway through.
+- Java 21, Spring Boot 4.1
+- Spring WebFlux (reactive WebClient calls out to Gemini)
+- Gemini API (`gemini-2.5-flash`)
 
 ## Prerequisites
 
-- **JDK 21** or newer ([Adoptium Temurin](https://adoptium.net/) or any distribution)
-- **Maven** (the bundled `mvnw` / `mvnw.cmd` wrapper is included, so a separate Maven install is optional)
-- **A Google Gemini API key** — get one from [Google AI Studio](https://aistudio.google.com/apikey)
-- Port `8080` free on your machine (or override with `server.port` in `application.yml`)
+- JDK 21+
+- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
 
-## Running the Application
+## Setup
 
-The application reads the Gemini API key from the `GEMINI_API_KEY` environment variable
-(see `src/main/resources/application.yml`). **This must be set before starting the app** —
-there is no key hardcoded anywhere in the source.
+Set your API key as an environment variable before running anything.
 
-### Linux / macOS
-
+**Linux / macOS**
 ```bash
 export GEMINI_API_KEY=your-key-here
+```
+
+**Windows (PowerShell)**
+```powershell
+$env:GEMINI_API_KEY = "your-key-here"
+```
+
+**Windows (cmd)**
+```cmd
+set GEMINI_API_KEY=your-key-here
+```
+
+If you're running from an IDE instead of a terminal, set it in the run config's
+environment variables (IntelliJ: Run > Edit Configurations > Environment variables),
+since the IDE won't pick up a variable exported in a separate terminal.
+
+## Run it
+
+```bash
 ./mvnw spring-boot:run
 ```
 
-`export` sets the variable for the current shell session only. To make it permanent, add the
-`export` line to `~/.bashrc` / `~/.zshrc` and restart your terminal.
-
-### Windows (PowerShell)
-
-```powershell
-$env:GEMINI_API_KEY = "your-key-here"
-.\mvnw.cmd spring-boot:run
-```
-
-`$env:GEMINI_API_KEY` sets it only for the current PowerShell session. For a permanent
-variable available in every new terminal/IDE run, use:
-
-```powershell
-setx GEMINI_API_KEY "your-key-here"
-```
-
-(after `setx`, open a **new** terminal window for it to take effect — it won't apply to the
-one you ran it in.)
-
-### Windows (Command Prompt / cmd.exe)
-
-```cmd
-set GEMINI_API_KEY=your-key-here
-mvnw.cmd spring-boot:run
-```
-
-### Running from an IDE (IntelliJ / Eclipse / VS Code)
-
-Setting the variable in a terminal does **not** make it visible to an application launched
-from inside your IDE, since the IDE process doesn't inherit that shell's environment unless
-it was started from it. Instead, set it directly in the run configuration:
-
-- **IntelliJ IDEA**: Run → Edit Configurations → select the Spring Boot run config →
-  "Environment variables" field → add `GEMINI_API_KEY=your-key-here`
-- **VS Code**: add an `"env"` entry under the relevant configuration in `.vscode/launch.json`
-- **Eclipse**: Run → Run Configurations → Environment tab → New → name `GEMINI_API_KEY`
-
-### Verifying it's running
+## Build a jar
 
 ```bash
-curl http://localhost:8080/api/summarize-logs -X POST -H "Content-Type: application/json" -d "[]"
+./mvnw clean package
 ```
 
-A `400 Bad Request` response means the app is up and the empty-list guard is working. If
-instead every real request returns a `502 Bad Gateway`, see Troubleshooting below.
+This produces an executable jar at `target/LogSummarizer-0.0.1-SNAPSHOT.jar`. Run it with:
 
-### Troubleshooting
+```bash
+java -jar target/LogSummarizer-0.0.1-SNAPSHOT.jar
+```
 
-| Symptom | Likely cause |
-|---|---|
-| Every request returns `502 Bad Gateway` | `GEMINI_API_KEY` not set, invalid/expired, or not picked up by the IDE run config |
-| `Cannot resolve symbol` errors in the IDE around Jackson classes | Re-import/reload the Maven project — Spring Boot 4 ships Jackson 3, whose package names (`tools.jackson.*`) differ from Jackson 2 (`com.fasterxml.jackson.*`) |
+`GEMINI_API_KEY` still needs to be set in the environment running the jar — it's not baked
+into the build.
 
-### Example request
+To skip running tests during the build (e.g. for a quick local jar):
+
+```bash
+./mvnw clean package -DskipTests
+```
+
+## Try it
 
 ```bash
 curl -X POST http://localhost:8080/api/summarize-logs \
@@ -115,15 +76,12 @@ curl -X POST http://localhost:8080/api/summarize-logs \
   ]'
 ```
 
-### Example response
+Response:
 
 ```json
 {
   "summary": "A potential database connectivity issue in payment-service is causing cascading failures, also affecting auth-service login.",
-  "key_error_signatures": [
-    "Database connection timed out",
-    "User login failed: upstream timeout"
-  ],
+  "key_error_signatures": ["Database connection timed out", "User login failed: upstream timeout"],
   "recommendation": "Investigate database load and network latency for payment-service; check if auth-service depends on the same database."
 }
 ```
@@ -134,87 +92,50 @@ curl -X POST http://localhost:8080/api/summarize-logs \
 Controller -> AiLogAnalyzerService (interface) -> GeminiLogAnalyzerService (impl)
 ```
 
-The controller and the rest of the application depend only on the `AiLogAnalyzerService`
-interface, never on `GeminiLogAnalyzerService` directly. Swapping Gemini for OpenAI, Claude,
-or a local model means writing one new class that implements the interface and wiring it in
-with `@Service` / `@Primary` — no changes to the controller, DTOs, or calling code.
+`AiLogAnalyzerService` is the abstraction the controller depends on. Switching from Gemini to
+another provider later just means writing a new implementation of that interface — no
+changes needed in the controller or DTOs.
 
 ```
-dtos/             - public API contract (LogEntry, LogSummaryResponse)
-dtos/gemini/       - Gemini-specific response shape, isolated to the AI integration layer
-service/           - AiLogAnalyzerService interface (the abstraction)
-serviceImpl/       - GeminiLogAnalyzerService (the current implementation)
-config/            - GeminiProperties (externalized config, no hardcoded secrets)
-exception/         - AiAnalysisException + global handler
+dtos/         - public API contract (LogEntry, LogSummaryResponse)
+dtos/gemini/  - Gemini's response shape, only used inside the service impl
+service/      - AiLogAnalyzerService interface
+serviceImpl/  - GeminiLogAnalyzerService
+config/       - GeminiProperties (api key/model/url from env, nothing hardcoded)
+exception/    - AiAnalysisException + a global handler for clean error responses
 ```
 
-### Why a separate `gemini` DTO package
+Why WebFlux instead of MVC: the request is mostly spent waiting on Gemini's response, not
+doing local work. Non-blocking I/O handles that kind of load better than tying up a thread
+per request for the whole call.
 
-Gemini's raw response is wrapped in `candidates[0].content.parts[0].text`, where the actual
-JSON we care about is itself a *string* inside that structure (and is often wrapped in a
-` ```json ` markdown fence by the model). `GeminiResponse` models that envelope and is only
-ever used inside `GeminiLogAnalyzerService`. Nothing outside the AI integration layer knows
-Gemini's response shape exists — callers only ever see `LogSummaryResponse`.
+Gemini wraps its actual answer inside `candidates[0].content.parts[0].text`, as a string that's
+often also wrapped in a ` ```json ` fence. `GeminiResponse` models that envelope so nothing
+outside `GeminiLogAnalyzerService` has to know about it — callers only ever see
+`LogSummaryResponse`. `parseAiResponse` strips the markdown fence before parsing, since the
+model isn't 100% consistent about leaving it out even when asked to.
 
-### Error handling
+## Prompt
 
-`GeminiLogAnalyzerService` wraps both serialization failures and unparseable AI responses in
-a single `AiAnalysisException`, which a `@RestControllerAdvice` translates into a `502 Bad
-Gateway` with a clean JSON error body, instead of leaking a raw stack trace to the client.
+The prompt lives in `src/main/resources/prompt-template.txt`, not in code. It's loaded once
+at startup and `{{LOG_DATA}}` gets replaced with the actual logs as JSON. Editing the wording
+or instructions only means editing that file — no Java changes, as long as `{{LOG_DATA}}` and
+the JSON output shape stay intact.
 
-### Configuration
-
-API key, model name, and base URL are externalized via `GeminiProperties`
-(`@ConfigurationProperties(prefix = "gemini.api")`), bound from environment variables /
-`application.yml`. Nothing is hardcoded in source.
-
-## Prompt Design
-
-The prompt (`src/main/resources/prompt-template.txt`) is built with the following goals:
-
-1. **Context**: tells the model it's a DevOps assistant analyzing logs, not a generic chatbot.
-2. **Specific analysis instructions**: explicitly asks for recurring errors, frequency spikes,
-   and causal relationships between events — not just "summarize this".
-3. **Strict output contract**: asks for a single JSON object with no markdown fences and no
-   commentary, with field names that match `LogSummaryResponse` exactly. The model is not
-   perfectly reliable about omitting code fences, so `GeminiLogAnalyzerService` defensively
-   strips a leading/trailing ` ``` ` or ` ```json ` fence before parsing, regardless of what
-   the model actually returns.
-
-### Changing the prompt
-
-The prompt text lives entirely in `prompt-template.txt`, not hardcoded in
-`GeminiLogAnalyzerService` — the service only does `promptTemplate.replace("{{LOG_DATA}}", logsJson)`
-on whatever it loaded. So the wording, tone, or analysis instructions can be edited in that
-file alone, with no Java code changes, as long as the `{{LOG_DATA}}` placeholder and the JSON
-output shape (matching `LogSummaryResponse`) are preserved.
-
-Currently the file is loaded once at startup from the classpath
-(`@Value("classpath:prompt-template.txt")`), via Spring's `Resource` abstraction. That
-abstraction is what makes the source swappable later without touching the service logic —
-`Resource` can equally point at a file on disk, a URL, or anything else Spring can resolve,
-not just the classpath. For example, pointing it at an external file path instead:
+It's currently loaded from the classpath. If you want to edit the prompt without rebuilding
+the jar, point it at an external file instead:
 
 ```java
 @Value("file:/etc/log-summarizer/prompt-template.txt") Resource promptResource
 ```
 
-would let the prompt be edited on the server without rebuilding or redeploying the jar — only
-a restart to re-read the file, since it's currently loaded once in the constructor. Taking it
-further, to pick up edits **without even a restart** (true runtime hot-reload), the file read
-would need to move out of the constructor and into `buildPrompt()` itself (re-reading the
-resource per request, or on a cache with a short TTL/file-watcher) instead of caching it once
-in `this.promptTemplate`. That's a reasonable next step if the prompt is expected to be tuned
-frequently in production without redeploying — it isn't implemented here to keep the example
-focused, but the `Resource`-based design means it's a small, contained change.
+That still needs a restart to pick up changes, since it's read once in the constructor. For
+zero-restart hot-reload, the read would need to move into `buildPrompt()` itself instead of
+being cached — not done here, but it's a small change given the `Resource` abstraction.
 
-## Known Limitations / Possible Next Steps
+## Known gaps
 
-- No retry/backoff on transient Gemini API failures (would add `.retryWhen(...)` on the WebClient call).
-- No request size limit on the log batch — a very large payload would produce a very large prompt.
-- No automated tests included yet (would mock `WebClient` to test `parseAiResponse` against
-  sample Gemini payloads, including the markdown-fenced case).
-- `gemini-2.5-flash` is hardcoded as the default model in config; could be made request-overridable.
-- Prompt template is read once at startup; true runtime hot-reload (editing the prompt with
-  zero restart) would need the file read moved from the constructor into the per-request path
-  (see "Changing the prompt" above).
+- No retry on Gemini API failures
+- No size limit on the log batch
+- No automated tests yet
+- Prompt is read once at startup, not hot-reloadable (see above)
