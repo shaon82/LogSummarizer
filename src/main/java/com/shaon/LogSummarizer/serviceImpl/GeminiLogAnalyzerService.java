@@ -62,8 +62,6 @@ public class GeminiLogAnalyzerService implements AiLogAnalyzerService {
 
     private Mono<LogSummaryResponse> callGeminiApi(String finalPrompt) {
         var requestBody = createGeminiRequestBody(finalPrompt);
-        System.out.println(geminiProperties.baseUrl()+"/"+geminiProperties.model()+":generateContent");
-
         return webClient.post()
                 .uri(uriBuilder -> uriBuilder
                         .path("/v1beta/models/{model}:generateContent")
@@ -80,7 +78,7 @@ public class GeminiLogAnalyzerService implements AiLogAnalyzerService {
                                 })
                 )
                 .bodyToMono(String.class)
-                .doOnNext(System.out::println)
+                .doOnNext(raw -> log.debug("Gemini raw response: {}", raw))
                 .map(this::parseAiResponse);
     }
 
@@ -108,7 +106,8 @@ public class GeminiLogAnalyzerService implements AiLogAnalyzerService {
             return objectMapper.readValue(cleanJson, LogSummaryResponse.class);
 
         } catch (JacksonException e) {
-            throw new AiAnalysisException("Failed to parse AI JSON response: " + aiRawResponse, e);
+            log.error("Failed to parse Gemini response. Raw response: {}", aiRawResponse, e);
+            throw new AiAnalysisException("Failed to parse AI JSON response", e);
         }
     }
 
